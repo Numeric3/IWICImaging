@@ -1,0 +1,21 @@
+name: test
+on: [push, pull_request]
+jobs:
+  selftest:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install AutoIt
+        run: choco install autoit -y --no-progress
+      - name: Self-test x86
+        shell: pwsh
+        working-directory: tests
+        run: |
+          & "C:\Program Files (x86)\AutoIt3\AutoIt3.exe" IWIC_SelfTest.au3
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Self-test x64
+        shell: pwsh
+        working-directory: tests
+        run: |
+          & "C:\Program Files (x86)\AutoIt3\AutoIt3_x64.exe" IWIC_SelfTest.au3
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

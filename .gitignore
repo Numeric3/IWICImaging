@@ -1,0 +1,13 @@
+*.log
+*.tmp
+*.mf-*
+WIC_Demo/
+tests/media/iwic_anim.gif
+tests/media/iwic_frame1.png
+tests/media/iwic_icc_out.tif
+tests/media/iwic_meta.tif
+tests/media/iwic_multi.tif
+tests/media/iwic_q20.jpg
+tests/media/iwic_q90.jpg
+tests/media/iwic_save_q20.jpg
+tests/media/iwic_save_q90.jpg
