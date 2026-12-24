@@ -3,8 +3,8 @@
 ; Title .........: IWICImaging UDF
 ; AutoIt Version : 3.3.16+
 ; Language .......: English (ASCII code, English comments)
-; Version ........: 0.6.0
-; Modified .......: 2026-12-12
+; Version ........: 0.7.0
+; Modified .......: 2026-12-24
 ; Description ...: Read, transform and write images with the Windows Imaging Component (WIC), in pure AutoIt.
 ;                  Every call goes through the COM vtables of windowscodecs.dll with DllCallAddress: no
 ;                  ObjCreate, no SDK, no binary to ship, nothing to register. Only DLLs already present in
@@ -20,6 +20,7 @@
 ;     _WIC_ErrorText($hr)                                          : readable name of an HRESULT
 ;     _WIC_LastError()                                             : last signed HRESULT
 ;     _WIC_LastErrorText()                                         : last error on one readable line
+;     _WIC_Ptr($h)                                                 : raw COM pointer behind a handle (interop)
 ;     _WIC_Shutdown()                                              : releases the factory and COM (idempotent)
 ;     _WIC_Startup()                                               : initializes COM and WIC (nested calls allowed)
 ;     _WIC_Version()                                               : the version, "major.minor.build"
@@ -30,6 +31,7 @@
 ;     _WIC_GetThumbnail($h)                                       : embedded thumbnail as a source
 ;     _WIC_Info($h)                                                : [kind, frames, container, W, H, format, name]
 ;     _WIC_ComponentInfo($guid)                                   : codec name, author and version
+;     _WIC_EnumComponents([$types])                                : installed codecs, formats, metadata handlers
 ;     _WIC_EncoderOpen($file)                                      : multi-frame encoder handle
 ;     _WIC_EncoderWriteFrame($hEnc, $hSource[, $metadata])         : appends one frame
 ;     _WIC_EncoderCommit($hEnc)                                    : closes the file
@@ -76,7 +78,7 @@
 ; Version
 ; -------------------------------------------------------------------------------------------------------------------------------
 Global Const $WIC_VER_MAJOR = 0
-Global Const $WIC_VER_MINOR = 6
+Global Const $WIC_VER_MINOR = 7
 Global Const $WIC_VER_BUILD = 0
 
 ; -------------------------------------------------------------------------------------------------------------------------------
@@ -101,6 +103,7 @@ Global Const $WIC_ERR_NOT_SUPPORTED = 13 ; the system does not provide this serv
 ; -------------------------------------------------------------------------------------------------------------------------------
 Global Const $sCLSID_WICImagingFactory = "CACAF26293704615A13B9F5539DA4C0A" ; {cacaf262-9370-4615-a13b-9f5539da4c0a}
 Global Const $sIID_IWICImagingFactory = "EC5EC8A9C39543149C7754D7A935FF70" ; {ec5ec8a9-c395-4314-9c77-54d7a935ff70}
+Global Const $WIC_IID_COMPONENT_INFO = "23BC3F0A698B4357886BF24D50671334" ; {23bc3f0a-698b-4357-886b-f24d50671334}
 
 ; Pixel formats
 Global Const $WIC_FMT_INDEXED1 = "6FDDC3244E034BFEB1853D77768DC901"
@@ -144,6 +147,7 @@ Global Const $F_CreateBitmapFromSourceRect = 19
 Global Const $F_CreateBitmapFromHBITMAP = 21
 Global Const $F_CreateBitmapFromHICON = 22
 Global Const $F_CreateBitmapFromMemory = 20
+Global Const $F_CreateComponentEnumerator = 23
 ; IWICBitmapSource
 Global Const $S_GetSize = 3
 Global Const $S_GetPixelFormat = 4
@@ -223,6 +227,15 @@ Global Const $WIC_H_FILE = 8
 Global Const $WIC_H_STREAM = 9 ; secondary object kept alive with the main one (memory stream of a decoder)
 Global Const $WIC_H_TEMP = 10 ; temporary file of an open encoder
 Global Const $WIC_H_COLS = 11
+
+; Component types for _WIC_EnumComponents (WICComponentType bit flags)
+Global Const $WIC_COMPONENT_DECODER = 1
+Global Const $WIC_COMPONENT_ENCODER = 2
+Global Const $WIC_COMPONENT_FORMAT_CONVERTER = 4
+Global Const $WIC_COMPONENT_METADATA_READER = 8
+Global Const $WIC_COMPONENT_METADATA_WRITER = 16
+Global Const $WIC_COMPONENT_PIXEL_FORMAT = 32
+Global Const $WIC_COMPONENT_ALL = 63
 
 ; Columns returned by _WIC_ComponentInfo
 Global Const $WIC_COMP_TYPE = 0 ; WICComponentType value (1 decoder, 2 encoder, 3 pixel format...)
@@ -479,6 +492,23 @@ Func _WIC_ErrorText($hr)
 	EndSwitch
 EndFunc   ;==>_WIC_ErrorText
 
+; #FUNCTION# ====================================================================================================================
+; Name ..........: _WIC_Ptr
+; Description ...: Raw COM pointer behind a handle, for interop with another UDF (for example Direct2D).
+; Syntax ........: _WIC_Ptr($h)
+; Parameters ....: $h - Any IWICImaging handle.
+; Return values .: Success: the interface pointer. Failure: 0, with @error set to $WIC_ERR_HANDLE / $WIC_ERR_THREAD.
+; Author ........: Numeric1
+; Remarks .......: The pointer is valid only while the handle lives. A decoder handle is an IWICBitmapDecoder,
+;                  not an IWICBitmapSource: take a frame or call _WIC_Convert first when a source is expected.
+; Related .......: _WIC_Convert, _WIC_Frame
+; ===============================================================================================================================
+Func _WIC_Ptr($h)
+	Local $i = __WIC_Lookup($h)
+	If $i = -1 Then Return SetError($iWIC_ResolveError, 0, 0)
+	Return $aWIC_Handle[$i][$WIC_H_OBJECT]
+EndFunc   ;==>_WIC_Ptr
+
 ; =================================================================================================================================
 ; Public API - decoding
 ; =================================================================================================================================
@@ -681,18 +711,63 @@ Func _WIC_ComponentInfo($sGuid)
 	Local $hr = __WIC_HR($r)
 	Local $pInfo = DllStructGetData($tInfo, 1)
 	If @error Or $hr <> 0 Or $pInfo = 0 Then Return SetError($WIC_ERR_HRESULT, $hr, "")
-	Local $aOut[$WIC_COMP_COLS]
-	Local $tD = DllStructCreate("dword")
-	If __WIC_HR(DllCallAddress("long:stdcall", __WIC_Slot($pInfo, $CI_GetComponentType), "ptr", $pInfo, "ptr", DllStructGetPtr($tD))) = 0 Then $aOut[$WIC_COMP_TYPE] = DllStructGetData($tD, 1)
-	Local $tG = DllStructCreate("dword Data1; word Data2; word Data3; byte Data4[8]")
-	If __WIC_HR(DllCallAddress("long:stdcall", __WIC_Slot($pInfo, $CI_GetCLSID), "ptr", $pInfo, "ptr", DllStructGetPtr($tG))) = 0 Then $aOut[$WIC_COMP_CLSID] = __WIC_GuidText(DllStructGetPtr($tG))
-	$aOut[$WIC_COMP_AUTHOR] = __WIC_ComponentString($pInfo, $CI_GetAuthor)
-	$aOut[$WIC_COMP_VERSION] = __WIC_ComponentString($pInfo, $CI_GetVersion)
-	$aOut[$WIC_COMP_SPEC_VERSION] = __WIC_ComponentString($pInfo, $CI_GetSpecVersion)
-	$aOut[$WIC_COMP_FRIENDLY_NAME] = __WIC_ComponentString($pInfo, $CI_GetFriendlyName)
+	Local $aOut = __WIC_ComponentInfoFromPtr($pInfo)
 	__WIC_Release($pInfo)
 	Return SetError($WIC_ERR_NONE, 0, $aOut)
 EndFunc   ;==>_WIC_ComponentInfo
+
+; #FUNCTION# ====================================================================================================================
+; Name ..........: _WIC_EnumComponents
+; Description ...: Lists the WIC components installed on the system (decoders, encoders, pixel formats, metadata handlers...).
+; Syntax ........: _WIC_EnumComponents([$iTypes = $WIC_COMPONENT_ALL])
+; Parameters ....: $iTypes - Bit mask of $WIC_COMPONENT_DECODER, _ENCODER, _FORMAT_CONVERTER, _METADATA_READER,
+;                  _METADATA_WRITER, _PIXEL_FORMAT, or $WIC_COMPONENT_ALL (default).
+; Return values .: Success: array [n + 1] with [0] = n and, after it, one array indexable by $WIC_COMP_* per component
+;                  (same layout as _WIC_ComponentInfo).
+;                  Failure: "", with @error set to $WIC_ERR_ARG / $WIC_ERR_STATE / $WIC_ERR_CALL / $WIC_ERR_HRESULT.
+; Author ........: Numeric1
+; Remarks .......: The factory returns an IEnumUnknown: each element is queried for IWICComponentInfo before its
+;                  fields are read. The order is the one Windows reports; it is not sorted.
+; Related .......: _WIC_ComponentInfo, _WIC_Startup
+; ===============================================================================================================================
+Func _WIC_EnumComponents($iTypes = $WIC_COMPONENT_ALL)
+	If Not IsInt($iTypes) Or $iTypes <= 0 Or BitAND($iTypes, BitNOT($WIC_COMPONENT_ALL)) <> 0 Then Return SetError($WIC_ERR_ARG, 0, "")
+	Local $pFactory = __WIC_Factory()
+	If $pFactory = 0 Then Return SetError(@error, 0, "")
+	Local $tEnum = DllStructCreate("ptr")
+	Local $r = DllCallAddress("long:stdcall", __WIC_Slot($pFactory, $F_CreateComponentEnumerator), "ptr", $pFactory, _
+			"dword", $iTypes, "dword", 0, "ptr", DllStructGetPtr($tEnum))
+	Local $e = @error, $hr = __WIC_HR($r)
+	$iWIC_LastHR = $hr
+	Local $pEnum = DllStructGetData($tEnum, 1)
+	If $e Then Return SetError($WIC_ERR_CALL, $e, "")
+	If $hr <> 0 Or $pEnum = 0 Then Return SetError($WIC_ERR_HRESULT, $hr, "")
+	Local $tIID = DllStructCreate("dword Data1; word Data2; word Data3; byte Data4[8]")
+	__WIC_FillGuid($tIID, $WIC_IID_COMPONENT_INFO)
+	Local $aOut[1] = [0], $n = 0
+	While 1
+		Local $tItem = DllStructCreate("ptr"), $tFetched = DllStructCreate("dword")
+		$r = DllCallAddress("long:stdcall", __WIC_Slot($pEnum, $IENUM_Next), "ptr", $pEnum, "dword", 1, _
+				"ptr", DllStructGetPtr($tItem), "ptr", DllStructGetPtr($tFetched))
+		If @error Or __WIC_HR($r) <> 0 Or DllStructGetData($tFetched, 1) = 0 Then ExitLoop
+		Local $pItem = DllStructGetData($tItem, 1)
+		If $pItem = 0 Then ExitLoop
+		Local $tInfo = DllStructCreate("ptr")
+		$r = DllCallAddress("long:stdcall", __WIC_Slot($pItem, 0), "ptr", $pItem, "ptr", DllStructGetPtr($tIID), _
+				"ptr", DllStructGetPtr($tInfo))
+		Local $pInfo = DllStructGetData($tInfo, 1)
+		If __WIC_HR($r) = 0 And $pInfo <> 0 Then
+			$n += 1
+			ReDim $aOut[$n + 1]
+			$aOut[$n] = __WIC_ComponentInfoFromPtr($pInfo)
+			__WIC_Release($pInfo)
+		EndIf
+		__WIC_Release($pItem)
+	WEnd
+	__WIC_Release($pEnum)
+	$aOut[0] = $n
+	Return SetError($WIC_ERR_NONE, 0, $aOut)
+EndFunc   ;==>_WIC_EnumComponents
 
 
 
@@ -2400,6 +2475,24 @@ Func __WIC_GuidKey($sGuid)
 	If StringRegExp($s, "[^0-9A-F]") Then Return ""
 	Return $s
 EndFunc   ;==>__WIC_GuidKey
+
+; #INTERNAL_USE_ONLY# ===========================================================================================================
+; Name ..........: __WIC_ComponentInfoFromPtr
+; Description ...: Reads every field of an IWICComponentInfo pointer into an array indexable by $WIC_COMP_*.
+;                  The caller keeps ownership of $pInfo.
+; ===============================================================================================================================
+Func __WIC_ComponentInfoFromPtr($pInfo)
+	Local $aOut[$WIC_COMP_COLS]
+	Local $tD = DllStructCreate("dword")
+	If __WIC_HR(DllCallAddress("long:stdcall", __WIC_Slot($pInfo, $CI_GetComponentType), "ptr", $pInfo, "ptr", DllStructGetPtr($tD))) = 0 Then $aOut[$WIC_COMP_TYPE] = DllStructGetData($tD, 1)
+	Local $tG = DllStructCreate("dword Data1; word Data2; word Data3; byte Data4[8]")
+	If __WIC_HR(DllCallAddress("long:stdcall", __WIC_Slot($pInfo, $CI_GetCLSID), "ptr", $pInfo, "ptr", DllStructGetPtr($tG))) = 0 Then $aOut[$WIC_COMP_CLSID] = __WIC_GuidText(DllStructGetPtr($tG))
+	$aOut[$WIC_COMP_AUTHOR] = __WIC_ComponentString($pInfo, $CI_GetAuthor)
+	$aOut[$WIC_COMP_VERSION] = __WIC_ComponentString($pInfo, $CI_GetVersion)
+	$aOut[$WIC_COMP_SPEC_VERSION] = __WIC_ComponentString($pInfo, $CI_GetSpecVersion)
+	$aOut[$WIC_COMP_FRIENDLY_NAME] = __WIC_ComponentString($pInfo, $CI_GetFriendlyName)
+	Return $aOut
+EndFunc   ;==>__WIC_ComponentInfoFromPtr
 
 ; #INTERNAL_USE_ONLY# ===========================================================================================================
 ; Name ..........: __WIC_ComponentString

@@ -442,6 +442,38 @@ DllCall("gdi32.dll", "bool", "DeleteObject", "handle", $hGdi[0])
 DllCall("user32.dll", "int", "ReleaseDC", "hwnd", 0, "handle", $hDc[0])
 If $hWicGdi Then _WIC_Close($hWicGdi)
 
+; 17. component enumeration and raw pointer (0.7.0)
+Local $aDec = _WIC_EnumComponents($WIC_COMPONENT_DECODER)
+Local $bDecOk = IsArray($aDec) And $aDec[0] > 0
+Local $iDecType = 0, $iDecName = 0, $bPng = False
+If $bDecOk Then
+	For $k = 1 To $aDec[0]
+		Local $aOne = $aDec[$k]
+		If $aOne[$WIC_COMP_TYPE] = $WIC_COMPONENT_DECODER Then $iDecType += 1
+		If $aOne[$WIC_COMP_CLSID] <> "" And $aOne[$WIC_COMP_FRIENDLY_NAME] <> "" Then $iDecName += 1
+		If StringInStr($aOne[$WIC_COMP_FRIENDLY_NAME], "PNG") Then $bPng = True
+	Next
+EndIf
+Check("_WIC_EnumComponents decodeurs", $bDecOk And $iDecType = $aDec[0] And $iDecName = $aDec[0], IsArray($aDec) ? $aDec[0] & " decodeurs, " & $iDecName & " nommes" : "err=" & @error)
+Check("  un decodeur PNG est liste", $bPng, "")
+Local $aEnc = _WIC_EnumComponents($WIC_COMPONENT_ENCODER)
+Local $bEncOk = IsArray($aEnc) And $aEnc[0] > 0
+If $bEncOk Then
+	Local $aEncOne = $aEnc[1]
+	$bEncOk = ($aEncOne[$WIC_COMP_TYPE] = $WIC_COMPONENT_ENCODER)
+EndIf
+Check("_WIC_EnumComponents encodeurs", $bEncOk, IsArray($aEnc) ? $aEnc[0] & " encodeurs" : "err=" & @error)
+Local $aAll = _WIC_EnumComponents()
+Check("_WIC_EnumComponents tous > decodeurs", IsArray($aAll) And IsArray($aDec) And $aAll[0] > $aDec[0], IsArray($aAll) ? $aAll[0] & " composants" : "err=" & @error)
+Local $aBad = _WIC_EnumComponents(0)
+Check("_WIC_EnumComponents type 0 refuse", $aBad = "" And @error = $WIC_ERR_ARG, "err=" & @error)
+Local $aBad2 = _WIC_EnumComponents(64)
+Check("_WIC_EnumComponents type inconnu refuse", $aBad2 = "" And @error = $WIC_ERR_ARG, "err=" & @error)
+Local $pBmp = _WIC_Ptr($hBmp)
+Check("_WIC_Ptr rend un pointeur", $pBmp <> 0, "0x" & Hex($pBmp, 8))
+Local $pDead = _WIC_Ptr(999999)
+Check("_WIC_Ptr handle inconnu refuse", $pDead = 0 And @error = $WIC_ERR_HANDLE, "err=" & @error)
+
 ; 16. close everything, twice
 Global $cBmp = _WIC_Close($hBmp)
 Global $cBmp2 = _WIC_Close($hBmp)
